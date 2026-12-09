@@ -32,6 +32,20 @@ export async function POST(request: NextRequest) {
     const regNo = String(body.regNo || "").trim().toUpperCase();
     const name = String(body.name || "").trim();
     const action = body.action === "out" ? "out" : "in";
+    const latitude =
+      typeof body.latitude === "number" && Number.isFinite(body.latitude)
+        ? body.latitude
+        : null;
+    const longitude =
+      typeof body.longitude === "number" && Number.isFinite(body.longitude)
+        ? body.longitude
+        : null;
+    const locationLabel =
+      typeof body.locationLabel === "string" && body.locationLabel.trim()
+        ? body.locationLabel.trim()
+        : latitude !== null && longitude !== null
+        ? `${latitude.toFixed(5)}, ${longitude.toFixed(5)}`
+        : null;
 
     if (!regNo) {
       return NextResponse.json(
@@ -69,6 +83,9 @@ export async function POST(request: NextRequest) {
           name,
           date: today,
           inTime: now,
+          latitude,
+          longitude,
+          locationLabel,
         },
       });
 
@@ -83,7 +100,12 @@ export async function POST(request: NextRequest) {
 
       const updated = await prisma.attendance.update({
         where: { id: existing.id },
-        data: { outTime: now },
+        data: {
+          outTime: now,
+          latitude: latitude ?? existing.latitude,
+          longitude: longitude ?? existing.longitude,
+          locationLabel: locationLabel ?? existing.locationLabel,
+        },
       });
 
       return NextResponse.json({ record: updated, status: "checked_out" });
@@ -92,6 +114,30 @@ export async function POST(request: NextRequest) {
     console.error("POST /api/attendance error:", error);
     return NextResponse.json(
       { error: "Failed to save attendance" },
+      { status: 500 }
+    );
+  }
+}
+
+export async function DELETE(request: NextRequest) {
+  try {
+    const id = request.nextUrl.searchParams.get("id")?.trim();
+    if (!id) {
+      return NextResponse.json(
+        { error: "Record id is required" },
+        { status: 400 }
+      );
+    }
+
+    await prisma.attendance.delete({
+      where: { id },
+    });
+
+    return NextResponse.json({ deleted: true, id });
+  } catch (error) {
+    console.error("DELETE /api/attendance error:", error);
+    return NextResponse.json(
+      { error: "Failed to delete attendance record" },
       { status: 500 }
     );
   }

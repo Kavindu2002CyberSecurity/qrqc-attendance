@@ -8,10 +8,13 @@ datasource db {
 }
 
 model Attendance {
-  id        String    @id @default(cuid())
-  regNo     String
-  name      String
-  date      String
-  inTime    DateTime  @default(now())
-  outTime   DateTime?
+  id            String    @id @default(cuid())
+  regNo         String
+  name          String
+  date          String
+  inTime        DateTime  @default(now())
+  outTime       DateTime?
+  latitude      Float?
+  longitude     Float?
+  locationLabel String?
 }

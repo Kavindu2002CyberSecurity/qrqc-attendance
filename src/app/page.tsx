@@ -11,6 +11,9 @@ interface AttendanceRecord {
   date: string;
   inTime: string;
   outTime: string | null;
+  latitude: number | null;
+  longitude: number | null;
+  locationLabel: string | null;
 }
 
 function getLocalToday(): string {
@@ -25,8 +28,10 @@ export default function HomePage() {
   const [qrDataUrl, setQrDataUrl] = useState<string>("");
   const [checkinUrl, setCheckinUrl] = useState<string>("/checkin");
   const [date, setDate] = useState<string>("");
+  const [liveTime, setLiveTime] = useState<string>("");
   const [records, setRecords] = useState<AttendanceRecord[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
 
   const loadRecords = useCallback(async (targetDate: string) => {
     if (!targetDate) return;
@@ -40,6 +45,16 @@ export default function HomePage() {
     } finally {
       setLoading(false);
     }
+  }, []);
+
+  useEffect(() => {
+    const tick = () => {
+      const now = new Date();
+      setLiveTime(`${now.toLocaleDateString()} • ${now.toLocaleTimeString()}`);
+    };
+    tick();
+    const interval = setInterval(tick, 1000);
+    return () => clearInterval(interval);
   }, []);
 
   useEffect(() => {
@@ -57,15 +72,33 @@ export default function HomePage() {
     }
   }, [date, loadRecords]);
 
+  async function handleDelete(record: AttendanceRecord) {
+    const ok = window.confirm(`Delete attendance record for ${record.regNo} (${record.name})?`);
+    if (!ok) return;
+
+    setDeletingId(record.id);
+    try {
+      const res = await fetch(`/api/attendance?id=${encodeURIComponent(record.id)}`, {
+        method: "DELETE",
+      });
+      if (res.ok) {
+        setRecords((prev) => prev.filter((item) => item.id !== record.id));
+      }
+    } finally {
+      setDeletingId(null);
+    }
+  }
+
   function exportCsv() {
     const targetDate = date || getLocalToday();
-    const headers = ["Reg No", "Name", "Date", "In Time", "Out Time"];
+    const headers = ["Reg No", "Name", "Date", "In Time", "Out Time", "Location"];
     const rows = records.map((r) => [
       r.regNo,
       r.name,
       r.date,
       new Date(r.inTime).toLocaleTimeString(),
       r.outTime ? new Date(r.outTime).toLocaleTimeString() : "",
+      r.locationLabel || "",
     ]);
     const csv = [headers, ...rows]
       .map((row) => row.map((cell) => `"${String(cell).replaceAll('"', '""')}"`).join(","))
@@ -80,11 +113,13 @@ export default function HomePage() {
 
   return (
     <main className="min-h-screen bg-slate-950 text-slate-100 p-4 md:p-8">
-      <div className="max-w-5xl mx-auto space-y-6">
+      <div className="max-w-6xl mx-auto space-y-6">
         <header className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-4">
           <div>
             <h1 className="text-2xl font-bold text-white">QRQC Attendance System</h1>
-            <p className="text-sm text-slate-400">Wall QR Code & Daily Attendance Log</p>
+            <p className="text-xs font-mono text-emerald-400 mt-1">
+              {liveTime || "Loading live clock..."}
+            </p>
           </div>
           <div className="flex items-center gap-3">
             <Link
@@ -157,18 +192,20 @@ export default function HomePage() {
                     <th className="py-2.5 px-3">Name</th>
                     <th className="py-2.5 px-3">In Time</th>
                     <th className="py-2.5 px-3">Out Time</th>
+                    <th className="py-2.5 px-3">Location</th>
+                    <th className="py-2.5 px-3 text-right">Action</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/70">
                   {loading ? (
                     <tr>
-                      <td colSpan={4} className="py-6 text-center text-slate-400">
+                      <td colSpan={6} className="py-6 text-center text-slate-400">
                         Loading...
                       </td>
                     </tr>
                   ) : records.length === 0 ? (
                     <tr>
-                      <td colSpan={4} className="py-6 text-center text-slate-400">
+                      <td colSpan={6} className="py-6 text-center text-slate-400">
                         No attendance records for {date}
                       </td>
                     </tr>
@@ -182,6 +219,30 @@ export default function HomePage() {
                         </td>
                         <td className="py-2.5 px-3 text-slate-300">
                           {r.outTime ? new Date(r.outTime).toLocaleTimeString() : "—"}
+                        </td>
+                        <td className="py-2.5 px-3 text-xs text-slate-300">
+                          {r.latitude !== null && r.longitude !== null ? (
+                            <a
+                              href={`https://maps.google.com/?q=${r.latitude},${r.longitude}`}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="text-sky-400 hover:underline"
+                            >
+                              {r.locationLabel || `${r.latitude.toFixed(4)}, ${r.longitude.toFixed(4)}`}
+                            </a>
+                          ) : (
+                            "—"
+                          )}
+                        </td>
+                        <td className="py-2.5 px-3 text-right">
+                          <button
+                            type="button"
+                            disabled={deletingId === r.id}
+                            onClick={() => handleDelete(r)}
+                            className="px-2.5 py-1 rounded-lg bg-rose-600/20 hover:bg-rose-600 text-rose-300 hover:text-white border border-rose-600/40 text-xs font-medium transition disabled:opacity-50"
+                          >
+                            {deletingId === r.id ? "..." : "Delete"}
+                          </button>
                         </td>
                       </tr>
                     ))
