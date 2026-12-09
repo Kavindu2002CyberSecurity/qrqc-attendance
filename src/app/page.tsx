@@ -137,7 +137,7 @@ export default function HomePage() {
       <div className="max-w-6xl mx-auto space-y-6">
         <header className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-4">
           <div>
-            <h1 className="text-2xl font-bold text-white">IDL Guard Gate Live Monitor</h1>
+            <h1 className="text-2xl font-bold text-white">IDL Live Attendance</h1>
             <p className="text-xs font-mono text-emerald-400 mt-1">
               {liveTime || "Loading live clock..."} • Auto-refreshing every 10s
             </p>
@@ -161,12 +161,12 @@ export default function HomePage() {
 
         <section className="grid grid-cols-1 md:grid-cols-3 gap-6 items-start">
           <div className="rounded-2xl bg-slate-900 border border-slate-800 p-5 flex flex-col items-center text-center">
-            <h2 className="text-base font-semibold text-white mb-1">Single Guard Gate QR</h2>
+            <h2 className="text-base font-semibold text-white mb-1">Single IDL QR Code</h2>
             <p className="text-xs text-slate-400 mb-3 break-all">{checkinUrl}</p>
             {qrDataUrl ? (
               <img
                 src={qrDataUrl}
-                alt="IDL Guard Gate QR Code"
+                alt="IDL Attendance QR Code"
                 className="w-56 h-56 rounded-xl bg-white p-2"
               />
             ) : (
@@ -174,13 +174,10 @@ export default function HomePage() {
                 Generating QR...
               </div>
             )}
-            <p className="text-[11px] text-slate-400 mt-3">
-              Guard room ඇතුළට එද්දී Check In සහ එළියට යද්දී Check Out සඳහා එකම QR එක.
-            </p>
             <button
               type="button"
               onClick={() => window.print()}
-              className="mt-3 w-full py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200"
+              className="mt-4 w-full py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200"
             >
               Print Wall QR
             </button>

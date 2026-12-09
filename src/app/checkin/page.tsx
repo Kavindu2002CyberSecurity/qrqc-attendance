@@ -63,7 +63,6 @@ export default function CheckInPage() {
         .catch(() => {});
     }
 
-    // Immediate location prompt & read
     navigator.geolocation.getCurrentPosition(
       (pos) => {
         const lat = pos.coords.latitude;
@@ -87,7 +86,6 @@ export default function CheckInPage() {
       { enableHighAccuracy: true, maximumAge: 0, timeout: 15000 }
     );
 
-    // Continuous live GPS tracking while phone / tab is active
     const id = navigator.geolocation.watchPosition(
       (pos) => {
         const lat = pos.coords.latitude;
@@ -139,7 +137,6 @@ export default function CheckInPage() {
     []
   );
 
-  // Send live location every 5s and immediately when user returns to phone / tab
   useEffect(() => {
     if (!activeRegNo || action === "out") return;
 
@@ -205,7 +202,7 @@ export default function CheckInPage() {
           setActiveRegNo(normalizedReg);
           setMessage({
             type: "ok",
-            text: `Checked IN at Guard Gate: ${data.record.regNo} - ${data.record.name}. Live location active while using phone.`,
+            text: `Checked IN: ${data.record.regNo} - ${data.record.name}`,
           });
         } else {
           if (activeRegNo === normalizedReg) {
@@ -213,7 +210,7 @@ export default function CheckInPage() {
           }
           setMessage({
             type: "ok",
-            text: `Checked OUT at Guard Gate: ${data.record.regNo} - ${data.record.name}`,
+            text: `Checked OUT: ${data.record.regNo} - ${data.record.name}`,
           });
         }
         setRegNo("");
@@ -232,7 +229,7 @@ export default function CheckInPage() {
         <div className="w-full max-w-md rounded-2xl bg-slate-900 border border-slate-800 p-6 text-center space-y-3">
           <h1 className="text-lg font-bold text-white">Allow Location Access...</h1>
           <p className="text-xs text-slate-400">
-            IDL Guard Gate attendance සහ live location සඳහා ඔබගේ දුරකථනයේ Location Permission ලබා දෙන්න.
+            IDL attendance සහ live location සඳහා ඔබගේ දුරකථනයේ Location Permission ලබා දෙන්න.
           </p>
         </div>
       </main>
@@ -283,7 +280,7 @@ export default function CheckInPage() {
       <div className="w-full max-w-md rounded-2xl bg-slate-900 border border-slate-800 p-6 shadow-xl">
         <div className="flex items-center justify-between mb-4">
           <div>
-            <h1 className="text-xl font-bold text-white">IDL Guard Gate QR</h1>
+            <h1 className="text-xl font-bold text-white">IDL Attendance</h1>
             <p className="text-xs text-emerald-400">
               Inside IDL ({geoCheck.distanceMeters}m) • Location Allowed
             </p>
@@ -324,7 +321,7 @@ export default function CheckInPage() {
                 : "bg-slate-800 text-slate-300 hover:bg-slate-700"
             }`}
           >
-            Check In (Enter)
+            Check In
           </button>
           <button
             type="button"
@@ -335,7 +332,7 @@ export default function CheckInPage() {
                 : "bg-slate-800 text-slate-300 hover:bg-slate-700"
             }`}
           >
-            Check Out (Exit)
+            Check Out
           </button>
         </div>
 
@@ -375,11 +372,7 @@ export default function CheckInPage() {
             disabled={loading}
             className="w-full py-3 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-sm font-semibold text-white transition"
           >
-            {loading
-              ? "Saving..."
-              : action === "in"
-              ? "Submit Check In (Guard Gate)"
-              : "Submit Check Out (Guard Gate)"}
+            {loading ? "Saving..." : action === "in" ? "Submit Check In" : "Submit Check Out"}
           </button>
         </form>
 
