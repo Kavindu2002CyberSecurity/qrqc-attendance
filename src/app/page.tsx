@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useMemo } from "react";
 import Link from "next/link";
 import QRCode from "qrcode";
 
@@ -17,6 +17,15 @@ interface AttendanceRecord {
   locationLabel: string | null;
 }
 
+interface MonthlyEmployeeSummary {
+  regNo: string;
+  name: string;
+  presentDays: number;
+  absentDays: number;
+  presentDates: string[];
+  absentDates: string[];
+}
+
 function getLocalToday(): string {
   const now = new Date();
   const yyyy = now.getFullYear();
@@ -25,15 +34,23 @@ function getLocalToday(): string {
   return `${yyyy}-${mm}-${dd}`;
 }
 
+function getLocalMonth(): string {
+  return getLocalToday().slice(0, 7);
+}
+
 export default function HomePage() {
   const [qrDataUrl, setQrDataUrl] = useState<string>("");
   const [checkinUrl, setCheckinUrl] = useState<string>(
     "https://qrqc-attendance.vercel.app/checkin"
   );
   const [date, setDate] = useState<string>("");
+  const [month, setMonth] = useState<string>("");
+  const [workingDays, setWorkingDays] = useState<number>(26);
   const [liveTime, setLiveTime] = useState<string>("");
   const [records, setRecords] = useState<AttendanceRecord[]>([]);
+  const [monthRecords, setMonthRecords] = useState<AttendanceRecord[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
+  const [monthLoading, setMonthLoading] = useState<boolean>(true);
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
   const loadRecords = useCallback(async (targetDate: string, silent = false) => {
@@ -50,6 +67,20 @@ export default function HomePage() {
     }
   }, []);
 
+  const loadMonthRecords = useCallback(async (targetMonth: string, silent = false) => {
+    if (!targetMonth) return;
+    if (!silent) setMonthLoading(true);
+    try {
+      const res = await fetch(`/api/attendance?month=${encodeURIComponent(targetMonth)}`);
+      const data = await res.json();
+      if (res.ok && Array.isArray(data.records)) {
+        setMonthRecords(data.records);
+      }
+    } finally {
+      if (!silent) setMonthLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     const tick = () => {
       const now = new Date();
@@ -62,6 +93,7 @@ export default function HomePage() {
 
   useEffect(() => {
     setDate(getLocalToday());
+    setMonth(getLocalMonth());
     if (typeof window !== "undefined") {
       const url = `${window.location.origin}/checkin`;
       setCheckinUrl(url);
@@ -80,6 +112,47 @@ export default function HomePage() {
     return () => clearInterval(poll);
   }, [date, loadRecords]);
 
+  useEffect(() => {
+    if (!month) return;
+    loadMonthRecords(month, false);
+  }, [month, loadMonthRecords]);
+
+  const monthlySummary = useMemo<MonthlyEmployeeSummary[]>(() => {
+    const activeDatesSet = new Set<string>();
+    const map = new Map<string, { regNo: string; name: string; dates: Set<string> }>();
+
+    for (const r of monthRecords) {
+      activeDatesSet.add(r.date);
+      const key = r.regNo.trim().toUpperCase();
+      if (!map.has(key)) {
+        map.set(key, { regNo: key, name: r.name, dates: new Set<string>() });
+      }
+      const entry = map.get(key)!;
+      if (r.name) entry.name = r.name;
+      entry.dates.add(r.date);
+    }
+
+    const allActiveDates = Array.from(activeDatesSet).sort();
+
+    return Array.from(map.values())
+      .map((emp) => {
+        const presentDates = Array.from(emp.dates).sort();
+        const presentDays = presentDates.length;
+        const absentDates = allActiveDates.filter((d) => !emp.dates.has(d));
+        const absentDays = Math.max(0, workingDays - presentDays);
+
+        return {
+          regNo: emp.regNo,
+          name: emp.name,
+          presentDays,
+          absentDays,
+          presentDates,
+          absentDates,
+        };
+      })
+      .sort((a, b) => a.regNo.localeCompare(b.regNo));
+  }, [monthRecords, workingDays]);
+
   async function handleDelete(record: AttendanceRecord) {
     const ok = window.confirm(`Delete record for ${record.regNo} (${record.name})?`);
     if (!ok) return;
@@ -91,6 +164,7 @@ export default function HomePage() {
       });
       if (res.ok) {
         setRecords((prev) => prev.filter((item) => item.id !== record.id));
+        if (month) loadMonthRecords(month, true);
       }
     } finally {
       setDeletingId(null);
@@ -132,6 +206,37 @@ export default function HomePage() {
     link.click();
   }
 
+  function exportMonthlyCsv() {
+    const targetMonth = month || getLocalMonth();
+    const headers = [
+      "Reg No",
+      "Name",
+      "Month",
+      "Working Days",
+      "Present Days",
+      "Absent Days",
+      "Absent Dates (Recorded)",
+    ];
+    const rows = monthlySummary.map((s) => [
+      s.regNo,
+      s.name,
+      targetMonth,
+      workingDays,
+      s.presentDays,
+      s.absentDays,
+      s.absentDates.join(" | "),
+    ]);
+    const csv = [headers, ...rows]
+      .map((row) => row.map((cell) => `"${String(cell).replaceAll('"', '""')}"`).join(","))
+      .join("\n");
+
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(blob);
+    link.download = `idl-monthly-absents-${targetMonth}.csv`;
+    link.click();
+  }
+
   return (
     <main className="min-h-screen bg-slate-950 text-slate-100 p-4 md:p-8">
       <div className="max-w-6xl mx-auto space-y-6">
@@ -154,7 +259,7 @@ export default function HomePage() {
               onClick={exportCsv}
               className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-sm font-medium text-slate-200"
             >
-              Export CSV
+              Export Daily CSV
             </button>
           </div>
         </header>
@@ -186,7 +291,7 @@ export default function HomePage() {
           <div className="md:col-span-2 rounded-2xl bg-slate-900 border border-slate-800 p-5">
             <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
               <h2 className="text-base font-semibold text-white">
-                Live Attendance & Phone Location ({records.length})
+                Daily Live Attendance ({records.length})
               </h2>
               <div className="flex items-center gap-2">
                 <input
@@ -305,6 +410,111 @@ export default function HomePage() {
                 </tbody>
               </table>
             </div>
+          </div>
+        </section>
+
+        {/* Monthly Employee Present & Absent Summary */}
+        <section className="rounded-2xl bg-slate-900 border border-slate-800 p-5">
+          <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+            <div>
+              <h2 className="text-base font-semibold text-white">
+                Monthly Employee Present & Absent Summary ({monthlySummary.length})
+              </h2>
+              <p className="text-xs text-slate-400">
+                මාසයට වැඩ කරන දින ගණන අනුව එක් එක් සේවකයාගේ Present සහ Absent දින ගණන.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="text-xs text-slate-300 flex items-center gap-1.5">
+                Month:
+                <input
+                  type="month"
+                  value={month}
+                  onChange={(e) => setMonth(e.target.value)}
+                  className="rounded-xl bg-slate-800 border border-slate-700 px-3 py-1.5 text-xs text-white"
+                />
+              </label>
+              <label className="text-xs text-slate-300 flex items-center gap-1.5">
+                Working Days:
+                <input
+                  type="number"
+                  min={1}
+                  max={31}
+                  value={workingDays}
+                  onChange={(e) => setWorkingDays(Math.max(1, Number(e.target.value) || 1))}
+                  className="w-16 rounded-xl bg-slate-800 border border-slate-700 px-2.5 py-1.5 text-xs text-white text-center"
+                />
+              </label>
+              <button
+                type="button"
+                onClick={() => loadMonthRecords(month, false)}
+                className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-xs font-semibold text-white"
+              >
+                Refresh
+              </button>
+              <button
+                type="button"
+                onClick={exportMonthlyCsv}
+                className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white"
+              >
+                Export Monthly CSV
+              </button>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead className="border-b border-slate-800 text-xs uppercase text-slate-400">
+                <tr>
+                  <th className="py-2.5 px-3">Reg No</th>
+                  <th className="py-2.5 px-3">Name</th>
+                  <th className="py-2.5 px-3 text-center">Present Days</th>
+                  <th className="py-2.5 px-3 text-center">Absent Days</th>
+                  <th className="py-2.5 px-3">Absent Dates (Recorded)</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800/70">
+                {monthLoading ? (
+                  <tr>
+                    <td colSpan={5} className="py-6 text-center text-slate-400">
+                      Loading monthly summary...
+                    </td>
+                  </tr>
+                ) : monthlySummary.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="py-6 text-center text-slate-400">
+                      No records found for {month}
+                    </td>
+                  </tr>
+                ) : (
+                  monthlySummary.map((emp) => (
+                    <tr key={emp.regNo} className="hover:bg-slate-800/40">
+                      <td className="py-2.5 px-3 font-medium text-emerald-400">{emp.regNo}</td>
+                      <td className="py-2.5 px-3 text-white">{emp.name}</td>
+                      <td className="py-2.5 px-3 text-center">
+                        <span className="inline-block px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-600/20 text-emerald-300 border border-emerald-500/40">
+                          {emp.presentDays} days
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-3 text-center">
+                        <span
+                          className={`inline-block px-2.5 py-0.5 rounded-full text-xs font-semibold ${
+                            emp.absentDays > 0
+                              ? "bg-rose-600/25 text-rose-300 border border-rose-500/40"
+                              : "bg-slate-800 text-slate-300"
+                          }`}
+                        >
+                          {emp.absentDays} days
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-3 text-xs text-slate-300">
+                        {emp.absentDates.length > 0 ? emp.absentDates.join(", ") : "—"}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
           </div>
         </section>
       </div>
