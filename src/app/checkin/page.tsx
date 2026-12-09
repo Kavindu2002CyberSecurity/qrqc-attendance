@@ -4,6 +4,23 @@ import { useEffect, useState, useCallback, useRef } from "react";
 import Link from "next/link";
 import { checkInsideIdl } from "@/lib/idlGeofence";
 
+const ACTIVE_EMP_STORAGE_KEY = "idl_active_emp_no_v1";
+const ACTIVE_EMP_DATE_KEY = "idl_active_emp_date_v1";
+
+function getTodayKey(): string {
+  const now = new Date();
+  const yyyy = now.getFullYear();
+  const mm = String(now.getMonth() + 1).padStart(2, "0");
+  const dd = String(now.getDate()).padStart(2, "0");
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+function formatDistance(meters: number | null): string {
+  if (meters === null || !Number.isFinite(meters)) return "";
+  if (meters >= 1000) return `${(meters / 1000).toFixed(2)} km`;
+  return `${Math.round(meters)}m`;
+}
+
 export default function CheckInPage() {
   const [regNo, setRegNo] = useState("");
   const [name, setName] = useState("");
@@ -29,6 +46,20 @@ export default function CheckInPage() {
   const watchIdRef = useRef<number | null>(null);
   const geoCheck = checkInsideIdl(coords.lat, coords.lng);
   const isAccuracyPoor = coords.accuracy !== null && coords.accuracy > 150;
+  const distanceFromOfficeText = formatDistance(geoCheck.distanceMeters);
+
+  // Restore active checked-in employee number for today (survives data off/on & reload)
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const savedDate = localStorage.getItem(ACTIVE_EMP_DATE_KEY);
+    const savedEmp = localStorage.getItem(ACTIVE_EMP_STORAGE_KEY);
+    if (savedDate === getTodayKey() && savedEmp) {
+      setActiveRegNo(savedEmp);
+    } else {
+      localStorage.removeItem(ACTIVE_EMP_STORAGE_KEY);
+      localStorage.removeItem(ACTIVE_EMP_DATE_KEY);
+    }
+  }, []);
 
   useEffect(() => {
     const updateClock = () => {
@@ -40,18 +71,26 @@ export default function CheckInPage() {
     return () => clearInterval(timer);
   }, []);
 
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    setIsOnline(navigator.onLine);
-    const handleOnline = () => setIsOnline(true);
-    const handleOffline = () => setIsOnline(false);
-    window.addEventListener("online", handleOnline);
-    window.addEventListener("offline", handleOffline);
-    return () => {
-      window.removeEventListener("online", handleOnline);
-      window.removeEventListener("offline", handleOffline);
-    };
-  }, []);
+  const pushLiveLocation = useCallback(
+    async (targetReg: string, lat: number | null, lng: number | null) => {
+      if (!targetReg || lat === null || lng === null) return;
+      if (typeof navigator !== "undefined" && !navigator.onLine) return;
+      try {
+        await fetch("/api/attendance", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            regNo: targetReg,
+            latitude: lat,
+            longitude: lng,
+          }),
+        });
+      } catch {
+        // ignore transient network errors
+      }
+    },
+    []
+  );
 
   const startLocationTracking = useCallback(() => {
     if (!("geolocation" in navigator)) {
@@ -87,6 +126,12 @@ export default function CheckInPage() {
         setGpsLoading(false);
         setPermissionState("granted");
         setGpsStatus(`${lat.toFixed(5)}, ${lng.toFixed(5)} (±${acc}m)`);
+
+        const savedDate = localStorage.getItem(ACTIVE_EMP_DATE_KEY);
+        const savedEmp = localStorage.getItem(ACTIVE_EMP_STORAGE_KEY);
+        if (savedDate === getTodayKey() && savedEmp) {
+          pushLiveLocation(savedEmp, lat, lng);
+        }
       },
       (err) => {
         setCoords({ lat: null, lng: null, accuracy: null });
@@ -121,7 +166,7 @@ export default function CheckInPage() {
     );
 
     watchIdRef.current = id;
-  }, []);
+  }, [pushLiveLocation]);
 
   useEffect(() => {
     startLocationTracking();
@@ -132,28 +177,28 @@ export default function CheckInPage() {
     };
   }, [startLocationTracking]);
 
-  const pushLiveLocation = useCallback(
-    async (targetReg: string, lat: number | null, lng: number | null) => {
-      if (!targetReg || lat === null || lng === null || !navigator.onLine) return;
-      try {
-        await fetch("/api/attendance", {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            regNo: targetReg,
-            latitude: lat,
-            longitude: lng,
-          }),
-        });
-      } catch {
-        // ignore transient network errors
-      }
-    },
-    []
-  );
-
+  // Immediately report fresh GPS & distance from office as soon as mobile data turns ON
   useEffect(() => {
-    if (!activeRegNo || action === "out") return;
+    if (typeof window === "undefined") return;
+    setIsOnline(navigator.onLine);
+
+    const handleOnline = () => {
+      setIsOnline(true);
+      startLocationTracking();
+    };
+    const handleOffline = () => setIsOnline(false);
+
+    window.addEventListener("online", handleOnline);
+    window.addEventListener("offline", handleOffline);
+    return () => {
+      window.removeEventListener("online", handleOnline);
+      window.removeEventListener("offline", handleOffline);
+    };
+  }, [startLocationTracking]);
+
+  // Continuous live updates while active (whether inside or outside once checked in)
+  useEffect(() => {
+    if (!activeRegNo) return;
 
     pushLiveLocation(activeRegNo, coords.lat, coords.lng);
 
@@ -178,7 +223,7 @@ export default function CheckInPage() {
       document.removeEventListener("visibilitychange", handleActivePhone);
       window.removeEventListener("focus", handleActivePhone);
     };
-  }, [activeRegNo, coords.lat, coords.lng, action, pushLiveLocation, startLocationTracking]);
+  }, [activeRegNo, coords.lat, coords.lng, pushLiveLocation, startLocationTracking]);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -224,14 +269,16 @@ export default function CheckInPage() {
       } else {
         if (action === "in") {
           setActiveRegNo(normalizedReg);
+          localStorage.setItem(ACTIVE_EMP_STORAGE_KEY, normalizedReg);
+          localStorage.setItem(ACTIVE_EMP_DATE_KEY, getTodayKey());
           setMessage({
             type: "ok",
             text: `Active (${normalizedReg}) - ${data.record.name}`,
           });
         } else {
-          if (activeRegNo === normalizedReg) {
-            setActiveRegNo("");
-          }
+          setActiveRegNo("");
+          localStorage.removeItem(ACTIVE_EMP_STORAGE_KEY);
+          localStorage.removeItem(ACTIVE_EMP_DATE_KEY);
           setMessage({
             type: "ok",
             text: `Out (${normalizedReg}) - ${data.record.name}`,
@@ -260,7 +307,7 @@ export default function CheckInPage() {
     );
   }
 
-  // Strictly block the entire QR link UI when outside IDL or GPS is unavailable/inaccurate
+  // Strictly block new attendance marking outside IDL, while still reporting distance if already checked in
   if (coords.lat === null || coords.lng === null || !geoCheck.inside || isAccuracyPoor) {
     return (
       <main className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center p-4">
@@ -271,19 +318,24 @@ export default function CheckInPage() {
                 ? "Location Permission Required"
                 : isAccuracyPoor
                 ? "Weak GPS Signal"
-                : "Access Blocked (Outside IDL)"}
+                : `Out (${distanceFromOfficeText} from IDL office)`}
             </h1>
             <p className="text-xs text-rose-200">
               {coords.lat === null || coords.lng === null
                 ? "මෙම QR link එක පිටතදී mark කරන්න බැහැ. Location Allow කර IDL ඇතුළට පැමිණ නැවත උත්සාහ කරන්න."
                 : isAccuracyPoor
                 ? `GPS accuracy (±${coords.accuracy}m) ප්‍රමාණවත් නැත. IDL ඇතුළේ එළිමහන් ස්ථානයක සිට Retry GPS ඔබන්න.`
-                : geoCheck.reason ||
-                  "ඔබ IDL එකෙන් පිටත සිටින නිසා මෙම QR link එකෙන් attendance mark කළ නොහැක."}
+                : `ඔබ දැනට IDL office එකේ සිට ${distanceFromOfficeText} දුරින් (පිටත) සිටින නිසා mark කළ නොහැක.`}
             </p>
             <p className="text-[11px] font-mono text-slate-400 pt-1">
               GPS: {gpsStatus} ({permissionState})
             </p>
+            {activeRegNo && distanceFromOfficeText && (
+              <p className="text-[11px] text-amber-300 pt-1">
+                Employee No <strong>{activeRegNo}</strong> distance updated:{" "}
+                <strong>{distanceFromOfficeText} from office</strong>
+              </p>
+            )}
           </div>
 
           <button
@@ -312,7 +364,7 @@ export default function CheckInPage() {
           <div>
             <h1 className="text-xl font-bold text-white">IDL Attendance</h1>
             <p className="text-xs text-emerald-400">
-              Active • Inside IDL ({geoCheck.distanceMeters}m)
+              Active • {distanceFromOfficeText || "0m"} from office
             </p>
           </div>
           <Link
@@ -341,12 +393,18 @@ export default function CheckInPage() {
             </span>
           </div>
           <div className="flex items-center justify-between">
+            <span className="text-slate-400">Distance from Office:</span>
+            <span className="font-mono font-semibold text-emerald-300">
+              {distanceFromOfficeText || "0m"}
+            </span>
+          </div>
+          <div className="flex items-center justify-between">
             <span className="text-slate-400">Live GPS:</span>
             <span className="font-mono text-sky-300">{gpsStatus}</span>
           </div>
-          {activeRegNo && action === "in" && (
+          {activeRegNo && (
             <div className="text-[11px] text-emerald-300 border-t border-slate-700/70 pt-1.5">
-              Live location streaming for Employee No: <strong>{activeRegNo}</strong>
+              Live location active for Employee No: <strong>{activeRegNo}</strong>
             </div>
           )}
         </div>

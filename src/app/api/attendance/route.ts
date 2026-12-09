@@ -10,6 +10,14 @@ function getTodayDateString(): string {
   return `${yyyy}-${mm}-${dd}`;
 }
 
+function formatDistanceFromOffice(meters: number | null): string {
+  if (meters === null || !Number.isFinite(meters)) return "";
+  if (meters >= 1000) {
+    return `${(meters / 1000).toFixed(2)} km`;
+  }
+  return `${Math.round(meters)}m`;
+}
+
 export async function GET(request: NextRequest) {
   try {
     const month = request.nextUrl.searchParams.get("month")?.trim();
@@ -88,10 +96,10 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const locationLabel =
-      geoCheck.distanceMeters !== null
-        ? `Inside IDL (${geoCheck.distanceMeters}m)`
-        : "Inside IDL";
+    const distText = formatDistanceFromOffice(geoCheck.distanceMeters);
+    const locationLabel = distText
+      ? `Inside IDL (${distText} from office)`
+      : "Inside IDL";
 
     const today = getTodayDateString();
     const now = new Date();
@@ -179,8 +187,8 @@ export async function PATCH(request: NextRequest) {
 
     if (latitude === null || longitude === null) {
       return NextResponse.json(
-        { error: "GPS coordinates are required inside IDL" },
-        { status: 403 }
+        { error: "GPS coordinates are required" },
+        { status: 400 }
       );
     }
 
@@ -195,33 +203,13 @@ export async function PATCH(request: NextRequest) {
     }
 
     const geoCheck = checkInsideIdl(latitude, longitude);
+    const distText = formatDistanceFromOffice(geoCheck.distanceMeters);
 
-    // Block outside updates and mark record as Out (Outside IDL)
-    if (!geoCheck.inside) {
-      await prisma.attendance.update({
-        where: { id: active.id },
-        data: {
-          lastSeenAt: new Date(),
-          locationLabel: `Outside IDL (${geoCheck.distanceMeters ?? "?"}m away)`,
-        },
-      });
+    const nextLabel = geoCheck.inside
+      ? `Inside IDL (${distText || "0m"} from office)`
+      : `Outside IDL (${distText || "?"} from office)`;
 
-      return NextResponse.json(
-        {
-          ok: false,
-          insideIdl: false,
-          error: geoCheck.reason || "Blocked: Outside IDL boundary.",
-        },
-        { status: 403 }
-      );
-    }
-
-    const nextLabel =
-      geoCheck.distanceMeters !== null
-        ? `Inside IDL (${geoCheck.distanceMeters}m)`
-        : "Inside IDL";
-
-    const updatedInside = await prisma.attendance.update({
+    const updated = await prisma.attendance.update({
       where: { id: active.id },
       data: {
         lastSeenAt: new Date(),
@@ -233,9 +221,10 @@ export async function PATCH(request: NextRequest) {
 
     return NextResponse.json({
       ok: true,
-      insideIdl: true,
+      insideIdl: geoCheck.inside,
       distanceMeters: geoCheck.distanceMeters,
-      record: updatedInside,
+      distanceText: distText,
+      record: updated,
     });
   } catch (error) {
     console.error("PATCH /api/attendance error:", error);

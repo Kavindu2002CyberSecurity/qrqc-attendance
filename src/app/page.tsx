@@ -38,6 +38,12 @@ function getLocalMonth(): string {
   return getLocalToday().slice(0, 7);
 }
 
+function extractDistanceBadge(label: string | null): string {
+  if (!label) return "";
+  const match = label.match(/\(([^)]+)\)/);
+  return match ? match[1] : "";
+}
+
 export default function HomePage() {
   const [qrDataUrl, setQrDataUrl] = useState<string>("");
   const [checkinUrl, setCheckinUrl] = useState<string>(
@@ -178,10 +184,10 @@ export default function HomePage() {
       "Name",
       "Date",
       "Status",
+      "Distance From Office",
       "In Time",
       "Out Time",
       "Last Seen",
-      "Location Detail",
       "Latitude",
       "Longitude",
     ];
@@ -194,10 +200,10 @@ export default function HomePage() {
         r.name,
         r.date,
         isOut ? "Out" : "Active",
+        extractDistanceBadge(r.locationLabel),
         new Date(r.inTime).toLocaleTimeString(),
         r.outTime ? new Date(r.outTime).toLocaleTimeString() : "",
         new Date(r.lastSeenAt).toLocaleTimeString(),
-        r.locationLabel || "",
         r.latitude !== null ? r.latitude.toFixed(6) : "",
         r.longitude !== null ? r.longitude.toFixed(6) : "",
       ];
@@ -298,7 +304,7 @@ export default function HomePage() {
           <div className="md:col-span-2 rounded-2xl bg-slate-900 border border-slate-800 p-5">
             <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
               <h2 className="text-base font-semibold text-white">
-                Live Status & Employee Locations ({records.length})
+                Live Status, Distance & Employee Locations ({records.length})
               </h2>
               <div className="flex items-center gap-2">
                 <input
@@ -323,7 +329,7 @@ export default function HomePage() {
                   <tr>
                     <th className="py-2.5 px-3">Employee No</th>
                     <th className="py-2.5 px-3">Name</th>
-                    <th className="py-2.5 px-3">Status & Location</th>
+                    <th className="py-2.5 px-3">Status & Distance from Office</th>
                     <th className="py-2.5 px-3">In / Out</th>
                     <th className="py-2.5 px-3">Last Seen</th>
                     <th className="py-2.5 px-3 text-right">Action</th>
@@ -349,6 +355,7 @@ export default function HomePage() {
                         r.locationLabel && r.locationLabel.includes("Outside IDL")
                       );
                       const isOutStatus = isCheckedOut || isOutside;
+                      const distanceBadge = extractDistanceBadge(r.locationLabel);
                       const secondsSinceSeen = Math.floor(
                         (Date.now() - new Date(r.lastSeenAt).getTime()) / 1000
                       );
@@ -363,7 +370,7 @@ export default function HomePage() {
                           <td className="py-2.5 px-3">
                             {isOutStatus ? (
                               <span className="inline-block px-3 py-0.5 rounded-full text-xs font-bold bg-rose-600 text-white shadow-sm">
-                                Out
+                                Out{distanceBadge ? ` • ${distanceBadge}` : ""}
                               </span>
                             ) : isDataOff ? (
                               <span className="inline-block px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-500/20 text-amber-300 border border-amber-500/40">
@@ -371,7 +378,7 @@ export default function HomePage() {
                               </span>
                             ) : (
                               <span className="inline-block px-3 py-0.5 rounded-full text-xs font-bold bg-emerald-600 text-white shadow-sm">
-                                Active
+                                Active{distanceBadge ? ` • ${distanceBadge}` : ""}
                               </span>
                             )}
 
