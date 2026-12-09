@@ -12,8 +12,10 @@ model Attendance {
   regNo         String
   name          String
   date          String
+  zone          String    @default("Production")
   inTime        DateTime  @default(now())
   outTime       DateTime?
+  lastSeenAt    DateTime  @default(now())
   latitude      Float?
   longitude     Float?
   locationLabel String?

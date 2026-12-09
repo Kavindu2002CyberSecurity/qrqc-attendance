@@ -1,87 +1,125 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, useCallback, Suspense } from "react";
+import { useSearchParams } from "next/navigation";
 import Link from "next/link";
 
-interface GeoState {
-  latitude: number | null;
-  longitude: number | null;
-  status: string;
-}
+const IDL_ZONES = [
+  "Production",
+  "Loading Bay",
+  "Quality Control (QC)",
+  "Warehouse / Dispatch",
+  "Raw Material Store",
+  "Office / Admin",
+];
 
-export default function CheckInPage() {
+function CheckInInner() {
+  const searchParams = useSearchParams();
+  const initialZone = searchParams.get("zone") || "Production";
+
   const [regNo, setRegNo] = useState("");
   const [name, setName] = useState("");
+  const [zone, setZone] = useState(
+    IDL_ZONES.includes(initialZone) ? initialZone : "Production"
+  );
+  const [activeRegNo, setActiveRegNo] = useState<string>("");
   const [action, setAction] = useState<"in" | "out">("in");
   const [loading, setLoading] = useState(false);
   const [nowText, setNowText] = useState<string>("");
-  const [geo, setGeo] = useState<GeoState>({
-    latitude: null,
-    longitude: null,
-    status: "Fetching location...",
+  const [coords, setCoords] = useState<{ lat: number | null; lng: number | null }>({
+    lat: null,
+    lng: null,
   });
+  const [gpsStatus, setGpsStatus] = useState<string>("Starting live GPS...");
   const [message, setMessage] = useState<{ type: "ok" | "err"; text: string } | null>(null);
 
+  // Live clock
   useEffect(() => {
     const updateClock = () => {
       const current = new Date();
-      setNowText(
-        `${current.toLocaleDateString()} • ${current.toLocaleTimeString()}`
-      );
+      setNowText(`${current.toLocaleDateString()} • ${current.toLocaleTimeString()}`);
     };
     updateClock();
     const timer = setInterval(updateClock, 1000);
     return () => clearInterval(timer);
   }, []);
 
-  const fetchLocation = () => {
+  // Continuous GPS watch inside IDL
+  useEffect(() => {
     if (!("geolocation" in navigator)) {
-      setGeo({ latitude: null, longitude: null, status: "GPS not supported" });
+      setGpsStatus("GPS not supported");
       return;
     }
-    setGeo((prev) => ({ ...prev, status: "Fetching location..." }));
-    navigator.geolocation.getCurrentPosition(
+
+    const watchId = navigator.geolocation.watchPosition(
       (pos) => {
-        setGeo({
-          latitude: pos.coords.latitude,
-          longitude: pos.coords.longitude,
-          status: `${pos.coords.latitude.toFixed(5)}, ${pos.coords.longitude.toFixed(5)}`,
-        });
+        const lat = pos.coords.latitude;
+        const lng = pos.coords.longitude;
+        setCoords({ lat, lng });
+        setGpsStatus(`${lat.toFixed(5)}, ${lng.toFixed(5)}`);
       },
       () => {
-        setGeo({
-          latitude: null,
-          longitude: null,
-          status: "Location permission denied / unavailable",
-        });
+        setGpsStatus("GPS off / permission denied");
       },
-      { enableHighAccuracy: true, timeout: 10000 }
+      { enableHighAccuracy: true, maximumAge: 2000, timeout: 15000 }
     );
-  };
 
-  useEffect(() => {
-    fetchLocation();
+    return () => navigator.geolocation.clearWatch(watchId);
   }, []);
+
+  const pushLiveLocation = useCallback(
+    async (targetReg: string, targetZone: string, lat: number | null, lng: number | null) => {
+      if (!targetReg) return;
+      try {
+        await fetch("/api/attendance", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            regNo: targetReg,
+            zone: targetZone,
+            latitude: lat,
+            longitude: lng,
+          }),
+        });
+      } catch {
+        // ignore transient network errors during heartbeat
+      }
+    },
+    []
+  );
+
+  // Live zone/location update every 5 seconds while checked in and page is open
+  useEffect(() => {
+    if (!activeRegNo || action === "out") return;
+    pushLiveLocation(activeRegNo, zone, coords.lat, coords.lng);
+    const beat = setInterval(() => {
+      pushLiveLocation(activeRegNo, zone, coords.lat, coords.lng);
+    }, 5000);
+    return () => clearInterval(beat);
+  }, [activeRegNo, zone, coords.lat, coords.lng, action, pushLiveLocation]);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setLoading(true);
     setMessage(null);
 
+    const normalizedReg = regNo.trim().toUpperCase();
+
     try {
       const res = await fetch("/api/attendance", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          regNo,
+          regNo: normalizedReg,
           name,
+          zone,
           action,
-          latitude: geo.latitude,
-          longitude: geo.longitude,
+          latitude: coords.lat,
+          longitude: coords.lng,
           locationLabel:
-            geo.latitude !== null && geo.longitude !== null
-              ? `${geo.latitude.toFixed(5)}, ${geo.longitude.toFixed(5)}`
-              : null,
+            coords.lat !== null && coords.lng !== null
+              ? `${zone} (${coords.lat.toFixed(5)}, ${coords.lng.toFixed(5)})`
+              : zone,
         }),
       });
       const data = await res.json();
@@ -89,13 +127,21 @@ export default function CheckInPage() {
       if (!res.ok) {
         setMessage({ type: "err", text: data.error || "Action failed" });
       } else {
-        setMessage({
-          type: "ok",
-          text:
-            action === "in"
-              ? `Checked IN: ${data.record.regNo} - ${data.record.name}`
-              : `Checked OUT: ${data.record.regNo} - ${data.record.name}`,
-        });
+        if (action === "in") {
+          setActiveRegNo(normalizedReg);
+          setMessage({
+            type: "ok",
+            text: `Checked IN at ${zone}: ${data.record.regNo} - ${data.record.name}`,
+          });
+        } else {
+          if (activeRegNo === normalizedReg) {
+            setActiveRegNo("");
+          }
+          setMessage({
+            type: "ok",
+            text: `Checked OUT from ${zone}: ${data.record.regNo} - ${data.record.name}`,
+          });
+        }
         setRegNo("");
         setName("");
       }
@@ -111,38 +157,40 @@ export default function CheckInPage() {
       <div className="w-full max-w-md rounded-2xl bg-slate-900 border border-slate-800 p-6 shadow-xl">
         <div className="flex items-center justify-between mb-4">
           <div>
-            <h1 className="text-xl font-bold text-white">QRQC Attendance</h1>
-            <p className="text-xs text-slate-400">Employee Check-In / Check-Out</p>
+            <h1 className="text-xl font-bold text-white">IDL Live Attendance</h1>
+            <p className="text-xs text-slate-400">Live Time • Zone • GPS Tracking</p>
           </div>
           <Link
             href="/"
             className="text-xs px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200"
           >
-            QR & Log
+            Live Monitor
           </Link>
         </div>
 
-        <div className="mb-4 rounded-xl bg-slate-800/80 border border-slate-700/80 px-3.5 py-2.5 space-y-1 text-xs">
+        <div className="mb-4 rounded-xl bg-slate-800/80 border border-slate-700/80 px-3.5 py-2.5 space-y-1.5 text-xs">
           <div className="flex items-center justify-between">
             <span className="text-slate-400">Live Time:</span>
             <span className="font-mono font-semibold text-emerald-400">
               {nowText || "Loading..."}
             </span>
           </div>
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-slate-400">Location:</span>
-            <span className="text-slate-200 truncate">{geo.status}</span>
-            <button
-              type="button"
-              onClick={fetchLocation}
-              className="text-[11px] px-2 py-0.5 rounded bg-slate-700 hover:bg-slate-600 text-white shrink-0"
-            >
-              GPS
-            </button>
+          <div className="flex items-center justify-between">
+            <span className="text-slate-400">Current IDL Zone:</span>
+            <span className="font-semibold text-amber-300">{zone}</span>
           </div>
+          <div className="flex items-center justify-between">
+            <span className="text-slate-400">GPS Coords:</span>
+            <span className="font-mono text-sky-300">{gpsStatus}</span>
+          </div>
+          {activeRegNo && (
+            <div className="text-[11px] text-emerald-300 border-t border-slate-700/70 pt-1.5">
+              Live tracking active for <strong>{activeRegNo}</strong> in <strong>{zone}</strong>
+            </div>
+          )}
         </div>
 
-        <div className="grid grid-cols-2 gap-2 mb-5">
+        <div className="grid grid-cols-2 gap-2 mb-4">
           <button
             type="button"
             onClick={() => setAction("in")}
@@ -168,6 +216,23 @@ export default function CheckInPage() {
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-4">
+          <div>
+            <label className="block text-xs font-medium text-slate-300 mb-1">
+              IDL Location / Zone (Live)
+            </label>
+            <select
+              value={zone}
+              onChange={(e) => setZone(e.target.value)}
+              className="w-full rounded-xl bg-slate-800 border border-slate-700 px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-emerald-500"
+            >
+              {IDL_ZONES.map((z) => (
+                <option key={z} value={z}>
+                  {z}
+                </option>
+              ))}
+            </select>
+          </div>
+
           <div>
             <label className="block text-xs font-medium text-slate-300 mb-1">
               Registration Number (Reg No)
@@ -220,5 +285,19 @@ export default function CheckInPage() {
         )}
       </div>
     </main>
+  );
+}
+
+export default function CheckInPage() {
+  return (
+    <Suspense
+      fallback={
+        <main className="min-h-screen bg-slate-950 text-slate-300 flex items-center justify-center text-sm">
+          Loading...
+        </main>
+      }
+    >
+      <CheckInInner />
+    </Suspense>
   );
 }
