@@ -1,69 +1,197 @@
-import Image from "next/image";
+"use client";
 
-export default function Home() {
+import { useEffect, useState, useCallback } from "react";
+import Link from "next/link";
+import QRCode from "qrcode";
+
+interface AttendanceRecord {
+  id: string;
+  regNo: string;
+  name: string;
+  date: string;
+  inTime: string;
+  outTime: string | null;
+}
+
+function getLocalToday(): string {
+  const now = new Date();
+  const yyyy = now.getFullYear();
+  const mm = String(now.getMonth() + 1).padStart(2, "0");
+  const dd = String(now.getDate()).padStart(2, "0");
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+export default function HomePage() {
+  const [qrDataUrl, setQrDataUrl] = useState<string>("");
+  const [checkinUrl, setCheckinUrl] = useState<string>("/checkin");
+  const [date, setDate] = useState<string>("");
+  const [records, setRecords] = useState<AttendanceRecord[]>([]);
+  const [loading, setLoading] = useState<boolean>(true);
+
+  const loadRecords = useCallback(async (targetDate: string) => {
+    if (!targetDate) return;
+    setLoading(true);
+    try {
+      const res = await fetch(`/api/attendance?date=${encodeURIComponent(targetDate)}`);
+      const data = await res.json();
+      if (res.ok && Array.isArray(data.records)) {
+        setRecords(data.records);
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    setDate(getLocalToday());
+    const url = `${window.location.origin}/checkin`;
+    setCheckinUrl(url);
+    QRCode.toDataURL(url, { width: 260, margin: 2 })
+      .then(setQrDataUrl)
+      .catch(console.error);
+  }, []);
+
+  useEffect(() => {
+    if (date) {
+      loadRecords(date);
+    }
+  }, [date, loadRecords]);
+
+  function exportCsv() {
+    const targetDate = date || getLocalToday();
+    const headers = ["Reg No", "Name", "Date", "In Time", "Out Time"];
+    const rows = records.map((r) => [
+      r.regNo,
+      r.name,
+      r.date,
+      new Date(r.inTime).toLocaleTimeString(),
+      r.outTime ? new Date(r.outTime).toLocaleTimeString() : "",
+    ]);
+    const csv = [headers, ...rows]
+      .map((row) => row.map((cell) => `"${String(cell).replaceAll('"', '""')}"`).join(","))
+      .join("\n");
+
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(blob);
+    link.download = `qrqc-attendance-${targetDate}.csv`;
+    link.click();
+  }
+
   return (
-    <div className="flex flex-col flex-1 items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex flex-1 w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert h-5 w-[100px]"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
-        />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the{" "}
-            <code className="rounded bg-black/[.06] px-1.5 py-0.5 font-mono text-[0.9em] dark:bg-white/[.08]">
-              page.tsx
-            </code>{" "}
-            file.
-          </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
+    <main className="min-h-screen bg-slate-950 text-slate-100 p-4 md:p-8">
+      <div className="max-w-5xl mx-auto space-y-6">
+        <header className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-4">
+          <div>
+            <h1 className="text-2xl font-bold text-white">QRQC Attendance System</h1>
+            <p className="text-sm text-slate-400">Wall QR Code & Daily Attendance Log</p>
+          </div>
+          <div className="flex items-center gap-3">
+            <Link
+              href="/checkin"
+              className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-sm font-semibold text-white"
             >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
+              Open Check-In Form
+            </Link>
+            <button
+              type="button"
+              onClick={exportCsv}
+              className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-sm font-medium text-slate-200"
             >
-              Learning
-            </a>{" "}
-            center.
-          </p>
-        </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert h-[14px] w-4"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={14}
-            />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
-        </div>
-      </main>
-    </div>
+              Export CSV
+            </button>
+          </div>
+        </header>
+
+        <section className="grid grid-cols-1 md:grid-cols-3 gap-6 items-start">
+          <div className="rounded-2xl bg-slate-900 border border-slate-800 p-5 flex flex-col items-center text-center">
+            <h2 className="text-base font-semibold text-white mb-1">Scan QR to Mark Attendance</h2>
+            <p className="text-xs text-slate-400 mb-4 break-all">{checkinUrl}</p>
+            {qrDataUrl ? (
+              <img
+                src={qrDataUrl}
+                alt="QRQC Attendance QR Code"
+                className="w-56 h-56 rounded-xl bg-white p-2"
+              />
+            ) : (
+              <div className="w-56 h-56 rounded-xl bg-slate-800 flex items-center justify-center text-xs text-slate-400">
+                Generating QR...
+              </div>
+            )}
+            <button
+              type="button"
+              onClick={() => window.print()}
+              className="mt-4 w-full py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200"
+            >
+              Print Wall QR
+            </button>
+          </div>
+
+          <div className="md:col-span-2 rounded-2xl bg-slate-900 border border-slate-800 p-5">
+            <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+              <h2 className="text-base font-semibold text-white">
+                Attendance Records ({records.length})
+              </h2>
+              <div className="flex items-center gap-2">
+                <input
+                  type="date"
+                  value={date}
+                  onChange={(e) => setDate(e.target.value)}
+                  className="rounded-xl bg-slate-800 border border-slate-700 px-3 py-1.5 text-sm text-white"
+                />
+                <button
+                  type="button"
+                  onClick={() => loadRecords(date)}
+                  className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-xs font-semibold text-white"
+                >
+                  Refresh
+                </button>
+              </div>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-sm">
+                <thead className="border-b border-slate-800 text-xs uppercase text-slate-400">
+                  <tr>
+                    <th className="py-2.5 px-3">Reg No</th>
+                    <th className="py-2.5 px-3">Name</th>
+                    <th className="py-2.5 px-3">In Time</th>
+                    <th className="py-2.5 px-3">Out Time</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/70">
+                  {loading ? (
+                    <tr>
+                      <td colSpan={4} className="py-6 text-center text-slate-400">
+                        Loading...
+                      </td>
+                    </tr>
+                  ) : records.length === 0 ? (
+                    <tr>
+                      <td colSpan={4} className="py-6 text-center text-slate-400">
+                        No attendance records for {date}
+                      </td>
+                    </tr>
+                  ) : (
+                    records.map((r) => (
+                      <tr key={r.id} className="hover:bg-slate-800/40">
+                        <td className="py-2.5 px-3 font-medium text-emerald-400">{r.regNo}</td>
+                        <td className="py-2.5 px-3 text-white">{r.name}</td>
+                        <td className="py-2.5 px-3 text-slate-300">
+                          {new Date(r.inTime).toLocaleTimeString()}
+                        </td>
+                        <td className="py-2.5 px-3 text-slate-300">
+                          {r.outTime ? new Date(r.outTime).toLocaleTimeString() : "—"}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+      </div>
+    </main>
   );
 }
