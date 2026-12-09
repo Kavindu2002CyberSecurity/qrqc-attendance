@@ -1,39 +1,33 @@
 "use client";
 
-import { useEffect, useState, useCallback, Suspense } from "react";
-import { useSearchParams } from "next/navigation";
+import { useEffect, useState, useCallback, useRef } from "react";
 import Link from "next/link";
+import { checkInsideIdl } from "@/lib/idlGeofence";
 
-const IDL_ZONES = [
-  "Production",
-  "Loading Bay",
-  "Quality Control (QC)",
-  "Warehouse / Dispatch",
-  "Raw Material Store",
-  "Office / Admin",
-];
-
-function CheckInInner() {
-  const searchParams = useSearchParams();
-  const initialZone = searchParams.get("zone") || "Production";
-
+export default function CheckInPage() {
   const [regNo, setRegNo] = useState("");
   const [name, setName] = useState("");
-  const [zone, setZone] = useState(
-    IDL_ZONES.includes(initialZone) ? initialZone : "Production"
-  );
   const [activeRegNo, setActiveRegNo] = useState<string>("");
   const [action, setAction] = useState<"in" | "out">("in");
   const [loading, setLoading] = useState(false);
   const [nowText, setNowText] = useState<string>("");
-  const [coords, setCoords] = useState<{ lat: number | null; lng: number | null }>({
+  const [coords, setCoords] = useState<{
+    lat: number | null;
+    lng: number | null;
+    accuracy: number | null;
+  }>({
     lat: null,
     lng: null,
+    accuracy: null,
   });
-  const [gpsStatus, setGpsStatus] = useState<string>("Starting live GPS...");
+  const [gpsLoading, setGpsLoading] = useState<boolean>(true);
+  const [gpsStatus, setGpsStatus] = useState<string>("Requesting GPS location...");
+  const [permissionState, setPermissionState] = useState<string>("prompt");
   const [message, setMessage] = useState<{ type: "ok" | "err"; text: string } | null>(null);
 
-  // Live clock
+  const watchIdRef = useRef<number | null>(null);
+  const geoCheck = checkInsideIdl(coords.lat, coords.lng);
+
   useEffect(() => {
     const updateClock = () => {
       const current = new Date();
@@ -44,65 +38,150 @@ function CheckInInner() {
     return () => clearInterval(timer);
   }, []);
 
-  // Continuous GPS watch inside IDL
-  useEffect(() => {
+  const startLocationTracking = useCallback(() => {
     if (!("geolocation" in navigator)) {
-      setGpsStatus("GPS not supported");
+      setGpsLoading(false);
+      setGpsStatus("GPS not supported on this device");
       return;
     }
 
-    const watchId = navigator.geolocation.watchPosition(
+    if (watchIdRef.current !== null) {
+      navigator.geolocation.clearWatch(watchIdRef.current);
+      watchIdRef.current = null;
+    }
+
+    setGpsLoading(true);
+    setGpsStatus("Please allow location access...");
+
+    if ("permissions" in navigator && navigator.permissions?.query) {
+      navigator.permissions
+        .query({ name: "geolocation" as PermissionName })
+        .then((status) => {
+          setPermissionState(status.state);
+          status.onchange = () => setPermissionState(status.state);
+        })
+        .catch(() => {});
+    }
+
+    // Immediate location prompt & read
+    navigator.geolocation.getCurrentPosition(
       (pos) => {
         const lat = pos.coords.latitude;
         const lng = pos.coords.longitude;
-        setCoords({ lat, lng });
-        setGpsStatus(`${lat.toFixed(5)}, ${lng.toFixed(5)}`);
+        const acc = Math.round(pos.coords.accuracy || 0);
+        setCoords({ lat, lng, accuracy: acc });
+        setGpsLoading(false);
+        setPermissionState("granted");
+        setGpsStatus(`${lat.toFixed(5)}, ${lng.toFixed(5)} (±${acc}m)`);
       },
-      () => {
-        setGpsStatus("GPS off / permission denied");
+      (err) => {
+        setCoords({ lat: null, lng: null, accuracy: null });
+        setGpsLoading(false);
+        if (err.code === err.PERMISSION_DENIED) {
+          setPermissionState("denied");
+          setGpsStatus("Location blocked — tap Allow Location below");
+        } else {
+          setGpsStatus("GPS signal unavailable — tap Allow Location");
+        }
       },
-      { enableHighAccuracy: true, maximumAge: 2000, timeout: 15000 }
+      { enableHighAccuracy: true, maximumAge: 0, timeout: 15000 }
     );
 
-    return () => navigator.geolocation.clearWatch(watchId);
+    // Continuous live GPS tracking while phone / tab is active
+    const id = navigator.geolocation.watchPosition(
+      (pos) => {
+        const lat = pos.coords.latitude;
+        const lng = pos.coords.longitude;
+        const acc = Math.round(pos.coords.accuracy || 0);
+        setCoords({ lat, lng, accuracy: acc });
+        setGpsLoading(false);
+        setPermissionState("granted");
+        setGpsStatus(`${lat.toFixed(5)}, ${lng.toFixed(5)} (±${acc}m)`);
+      },
+      (err) => {
+        if (err.code === err.PERMISSION_DENIED) {
+          setPermissionState("denied");
+          setGpsStatus("Location blocked — tap Allow Location below");
+        }
+      },
+      { enableHighAccuracy: true, maximumAge: 1000, timeout: 15000 }
+    );
+
+    watchIdRef.current = id;
   }, []);
 
+  useEffect(() => {
+    startLocationTracking();
+    return () => {
+      if (watchIdRef.current !== null) {
+        navigator.geolocation.clearWatch(watchIdRef.current);
+      }
+    };
+  }, [startLocationTracking]);
+
   const pushLiveLocation = useCallback(
-    async (targetReg: string, targetZone: string, lat: number | null, lng: number | null) => {
-      if (!targetReg) return;
+    async (targetReg: string, lat: number | null, lng: number | null) => {
+      if (!targetReg || lat === null || lng === null) return;
       try {
         await fetch("/api/attendance", {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             regNo: targetReg,
-            zone: targetZone,
             latitude: lat,
             longitude: lng,
           }),
         });
       } catch {
-        // ignore transient network errors during heartbeat
+        // ignore transient network errors
       }
     },
     []
   );
 
-  // Live zone/location update every 5 seconds while checked in and page is open
+  // Send live location every 5s and immediately when user returns to phone / tab
   useEffect(() => {
     if (!activeRegNo || action === "out") return;
-    pushLiveLocation(activeRegNo, zone, coords.lat, coords.lng);
+
+    pushLiveLocation(activeRegNo, coords.lat, coords.lng);
+
     const beat = setInterval(() => {
-      pushLiveLocation(activeRegNo, zone, coords.lat, coords.lng);
+      if (document.visibilityState === "visible") {
+        pushLiveLocation(activeRegNo, coords.lat, coords.lng);
+      }
     }, 5000);
-    return () => clearInterval(beat);
-  }, [activeRegNo, zone, coords.lat, coords.lng, action, pushLiveLocation]);
+
+    const handleActivePhone = () => {
+      if (document.visibilityState === "visible") {
+        startLocationTracking();
+        pushLiveLocation(activeRegNo, coords.lat, coords.lng);
+      }
+    };
+
+    document.addEventListener("visibilitychange", handleActivePhone);
+    window.addEventListener("focus", handleActivePhone);
+
+    return () => {
+      clearInterval(beat);
+      document.removeEventListener("visibilitychange", handleActivePhone);
+      window.removeEventListener("focus", handleActivePhone);
+    };
+  }, [activeRegNo, coords.lat, coords.lng, action, pushLiveLocation, startLocationTracking]);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (coords.lat === null || coords.lng === null || !geoCheck.inside) {
+      setMessage({
+        type: "err",
+        text:
+          geoCheck.reason ||
+          "Location allow කර IDL ඇතුළේ ඉද්දී පමණක් Check In / Check Out කරන්න පුළුවන්.",
+      });
+      return;
+    }
+
     setLoading(true);
     setMessage(null);
-
     const normalizedReg = regNo.trim().toUpperCase();
 
     try {
@@ -112,14 +191,9 @@ function CheckInInner() {
         body: JSON.stringify({
           regNo: normalizedReg,
           name,
-          zone,
           action,
           latitude: coords.lat,
           longitude: coords.lng,
-          locationLabel:
-            coords.lat !== null && coords.lng !== null
-              ? `${zone} (${coords.lat.toFixed(5)}, ${coords.lng.toFixed(5)})`
-              : zone,
         }),
       });
       const data = await res.json();
@@ -131,7 +205,7 @@ function CheckInInner() {
           setActiveRegNo(normalizedReg);
           setMessage({
             type: "ok",
-            text: `Checked IN at ${zone}: ${data.record.regNo} - ${data.record.name}`,
+            text: `Checked IN at Guard Gate: ${data.record.regNo} - ${data.record.name}. Live location active while using phone.`,
           });
         } else {
           if (activeRegNo === normalizedReg) {
@@ -139,7 +213,7 @@ function CheckInInner() {
           }
           setMessage({
             type: "ok",
-            text: `Checked OUT from ${zone}: ${data.record.regNo} - ${data.record.name}`,
+            text: `Checked OUT at Guard Gate: ${data.record.regNo} - ${data.record.name}`,
           });
         }
         setRegNo("");
@@ -152,13 +226,67 @@ function CheckInInner() {
     }
   }
 
+  if (gpsLoading) {
+    return (
+      <main className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center p-4">
+        <div className="w-full max-w-md rounded-2xl bg-slate-900 border border-slate-800 p-6 text-center space-y-3">
+          <h1 className="text-lg font-bold text-white">Allow Location Access...</h1>
+          <p className="text-xs text-slate-400">
+            IDL Guard Gate attendance සහ live location සඳහා ඔබගේ දුරකථනයේ Location Permission ලබා දෙන්න.
+          </p>
+        </div>
+      </main>
+    );
+  }
+
+  if (coords.lat === null || coords.lng === null || !geoCheck.inside) {
+    return (
+      <main className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center p-4">
+        <div className="w-full max-w-md rounded-2xl bg-slate-900 border border-rose-800/70 p-6 space-y-4 shadow-xl">
+          <div className="rounded-xl bg-rose-950/60 border border-rose-700/60 p-4 space-y-2">
+            <h1 className="text-lg font-bold text-rose-300">
+              {coords.lat === null || coords.lng === null
+                ? "Location Permission Required"
+                : "Access Blocked (Outside IDL)"}
+            </h1>
+            <p className="text-xs text-rose-200">
+              {coords.lat === null || coords.lng === null
+                ? "මෙම QR link එක වැඩ කරන්න Location Allow කරන්න. Browser එකේ Block වී ඇත්නම් Site Settings -> Location -> Allow කරන්න."
+                : geoCheck.reason || "මෙම QR link එක වැඩ කරන්නේ IDL ඇතුළේ ඉද්දී පමණයි."}
+            </p>
+            <p className="text-[11px] font-mono text-slate-400 pt-1">
+              GPS: {gpsStatus} ({permissionState})
+            </p>
+          </div>
+
+          <button
+            type="button"
+            onClick={startLocationTracking}
+            className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white transition"
+          >
+            Allow Location / Retry GPS
+          </button>
+
+          <Link
+            href="/"
+            className="block w-full text-center py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200"
+          >
+            Back to Live Monitor
+          </Link>
+        </div>
+      </main>
+    );
+  }
+
   return (
     <main className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center p-4">
       <div className="w-full max-w-md rounded-2xl bg-slate-900 border border-slate-800 p-6 shadow-xl">
         <div className="flex items-center justify-between mb-4">
           <div>
-            <h1 className="text-xl font-bold text-white">IDL Live Attendance</h1>
-            <p className="text-xs text-slate-400">Live Time • Zone • GPS Tracking</p>
+            <h1 className="text-xl font-bold text-white">IDL Guard Gate QR</h1>
+            <p className="text-xs text-emerald-400">
+              Inside IDL ({geoCheck.distanceMeters}m) • Location Allowed
+            </p>
           </div>
           <Link
             href="/"
@@ -176,16 +304,12 @@ function CheckInInner() {
             </span>
           </div>
           <div className="flex items-center justify-between">
-            <span className="text-slate-400">Current IDL Zone:</span>
-            <span className="font-semibold text-amber-300">{zone}</span>
-          </div>
-          <div className="flex items-center justify-between">
-            <span className="text-slate-400">GPS Coords:</span>
+            <span className="text-slate-400">Live GPS:</span>
             <span className="font-mono text-sky-300">{gpsStatus}</span>
           </div>
-          {activeRegNo && (
+          {activeRegNo && action === "in" && (
             <div className="text-[11px] text-emerald-300 border-t border-slate-700/70 pt-1.5">
-              Live tracking active for <strong>{activeRegNo}</strong> in <strong>{zone}</strong>
+              Active phone live location streaming for <strong>{activeRegNo}</strong>
             </div>
           )}
         </div>
@@ -200,7 +324,7 @@ function CheckInInner() {
                 : "bg-slate-800 text-slate-300 hover:bg-slate-700"
             }`}
           >
-            Check In
+            Check In (Enter)
           </button>
           <button
             type="button"
@@ -211,28 +335,11 @@ function CheckInInner() {
                 : "bg-slate-800 text-slate-300 hover:bg-slate-700"
             }`}
           >
-            Check Out
+            Check Out (Exit)
           </button>
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-4">
-          <div>
-            <label className="block text-xs font-medium text-slate-300 mb-1">
-              IDL Location / Zone (Live)
-            </label>
-            <select
-              value={zone}
-              onChange={(e) => setZone(e.target.value)}
-              className="w-full rounded-xl bg-slate-800 border border-slate-700 px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-emerald-500"
-            >
-              {IDL_ZONES.map((z) => (
-                <option key={z} value={z}>
-                  {z}
-                </option>
-              ))}
-            </select>
-          </div>
-
           <div>
             <label className="block text-xs font-medium text-slate-300 mb-1">
               Registration Number (Reg No)
@@ -268,7 +375,11 @@ function CheckInInner() {
             disabled={loading}
             className="w-full py-3 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-sm font-semibold text-white transition"
           >
-            {loading ? "Saving..." : action === "in" ? "Submit Check In" : "Submit Check Out"}
+            {loading
+              ? "Saving..."
+              : action === "in"
+              ? "Submit Check In (Guard Gate)"
+              : "Submit Check Out (Guard Gate)"}
           </button>
         </form>
 
@@ -285,19 +396,5 @@ function CheckInInner() {
         )}
       </div>
     </main>
-  );
-}
-
-export default function CheckInPage() {
-  return (
-    <Suspense
-      fallback={
-        <main className="min-h-screen bg-slate-950 text-slate-300 flex items-center justify-center text-sm">
-          Loading...
-        </main>
-      }
-    >
-      <CheckInInner />
-    </Suspense>
   );
 }

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { checkInsideIdl } from "@/lib/idlGeofence";
 
 function getTodayDateString(): string {
   const now = new Date();
@@ -31,7 +32,6 @@ export async function POST(request: NextRequest) {
     const body = await request.json();
     const regNo = String(body.regNo || "").trim().toUpperCase();
     const name = String(body.name || "").trim();
-    const zone = String(body.zone || "Production").trim() || "Production";
     const action = body.action === "out" ? "out" : "in";
     const latitude =
       typeof body.latitude === "number" && Number.isFinite(body.latitude)
@@ -41,12 +41,6 @@ export async function POST(request: NextRequest) {
       typeof body.longitude === "number" && Number.isFinite(body.longitude)
         ? body.longitude
         : null;
-    const locationLabel =
-      typeof body.locationLabel === "string" && body.locationLabel.trim()
-        ? body.locationLabel.trim()
-        : latitude !== null && longitude !== null
-        ? `${zone} (${latitude.toFixed(5)}, ${longitude.toFixed(5)})`
-        : zone;
 
     if (!regNo) {
       return NextResponse.json(
@@ -54,6 +48,26 @@ export async function POST(request: NextRequest) {
         { status: 400 }
       );
     }
+
+    if (latitude === null || longitude === null) {
+      return NextResponse.json(
+        { error: "GPS location permission is required to mark attendance." },
+        { status: 403 }
+      );
+    }
+
+    const geoCheck = checkInsideIdl(latitude, longitude);
+    if (!geoCheck.inside) {
+      return NextResponse.json(
+        { error: geoCheck.reason || "Attendance is allowed only inside IDL." },
+        { status: 403 }
+      );
+    }
+
+    const locationLabel =
+      geoCheck.distanceMeters !== null
+        ? `Inside IDL (${geoCheck.distanceMeters}m)`
+        : "Inside IDL";
 
     const today = getTodayDateString();
     const now = new Date();
@@ -83,7 +97,6 @@ export async function POST(request: NextRequest) {
           regNo,
           name,
           date: today,
-          zone,
           inTime: now,
           lastSeenAt: now,
           latitude,
@@ -104,12 +117,11 @@ export async function POST(request: NextRequest) {
       const updated = await prisma.attendance.update({
         where: { id: existing.id },
         data: {
-          zone,
           outTime: now,
           lastSeenAt: now,
-          latitude: latitude ?? existing.latitude,
-          longitude: longitude ?? existing.longitude,
-          locationLabel: locationLabel ?? existing.locationLabel,
+          latitude,
+          longitude,
+          locationLabel,
         },
       });
 
@@ -124,12 +136,10 @@ export async function POST(request: NextRequest) {
   }
 }
 
-// Live location / zone heartbeat update while inside IDL
 export async function PATCH(request: NextRequest) {
   try {
     const body = await request.json();
     const regNo = String(body.regNo || "").trim().toUpperCase();
-    const zone = String(body.zone || "").trim();
     const latitude =
       typeof body.latitude === "number" && Number.isFinite(body.latitude)
         ? body.latitude
@@ -143,6 +153,13 @@ export async function PATCH(request: NextRequest) {
       return NextResponse.json({ error: "regNo is required" }, { status: 400 });
     }
 
+    if (latitude === null || longitude === null) {
+      return NextResponse.json(
+        { error: "GPS coordinates are required for live location" },
+        { status: 400 }
+      );
+    }
+
     const today = getTodayDateString();
     const active = await prisma.attendance.findFirst({
       where: { regNo, date: today, outTime: null },
@@ -153,24 +170,27 @@ export async function PATCH(request: NextRequest) {
       return NextResponse.json({ ok: false, reason: "Not actively checked in" });
     }
 
-    const nextZone = zone || active.zone;
-    const nextLabel =
-      latitude !== null && longitude !== null
-        ? `${nextZone} (${latitude.toFixed(5)}, ${longitude.toFixed(5)})`
-        : nextZone;
+    const geoCheck = checkInsideIdl(latitude, longitude);
+    const nextLabel = geoCheck.inside
+      ? `Inside IDL (${geoCheck.distanceMeters}m)`
+      : `Outside IDL (${geoCheck.distanceMeters}m away)`;
 
     const updated = await prisma.attendance.update({
       where: { id: active.id },
       data: {
-        zone: nextZone,
         lastSeenAt: new Date(),
-        latitude: latitude ?? active.latitude,
-        longitude: longitude ?? active.longitude,
+        latitude,
+        longitude,
         locationLabel: nextLabel,
       },
     });
 
-    return NextResponse.json({ ok: true, record: updated });
+    return NextResponse.json({
+      ok: true,
+      insideIdl: geoCheck.inside,
+      distanceMeters: geoCheck.distanceMeters,
+      record: updated,
+    });
   } catch (error) {
     console.error("PATCH /api/attendance error:", error);
     return NextResponse.json({ error: "Failed to update live location" }, { status: 500 });
