@@ -28,6 +28,7 @@ export default function CheckInPage() {
 
   const watchIdRef = useRef<number | null>(null);
   const geoCheck = checkInsideIdl(coords.lat, coords.lng);
+  const isAccuracyPoor = coords.accuracy !== null && coords.accuracy > 150;
 
   useEffect(() => {
     const updateClock = () => {
@@ -189,12 +190,12 @@ export default function CheckInPage() {
       return;
     }
 
-    if (coords.lat === null || coords.lng === null || !geoCheck.inside) {
+    if (coords.lat === null || coords.lng === null || !geoCheck.inside || isAccuracyPoor) {
       setMessage({
         type: "err",
         text:
           geoCheck.reason ||
-          "Location allow කර IDL ඇතුළේ ඉද්දී පමණක් Check In / Check Out කරන්න පුළුවන්.",
+          "IDL ඇතුළේ ඉද්දී Location Allow කර පමණක් mark කරන්න පුළුවන්.",
       });
       return;
     }
@@ -213,12 +214,13 @@ export default function CheckInPage() {
           action,
           latitude: coords.lat,
           longitude: coords.lng,
+          accuracy: coords.accuracy,
         }),
       });
       const data = await res.json();
 
       if (!res.ok) {
-        setMessage({ type: "err", text: data.error || "Action failed" });
+        setMessage({ type: "err", text: data.error || "Action blocked" });
       } else {
         if (action === "in") {
           setActiveRegNo(normalizedReg);
@@ -249,16 +251,17 @@ export default function CheckInPage() {
     return (
       <main className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center p-4">
         <div className="w-full max-w-md rounded-2xl bg-slate-900 border border-slate-800 p-6 text-center space-y-3">
-          <h1 className="text-lg font-bold text-white">Allow Location Access...</h1>
+          <h1 className="text-lg font-bold text-white">Checking IDL Location...</h1>
           <p className="text-xs text-slate-400">
-            IDL attendance සහ live location සඳහා ඔබගේ දුරකථනයේ Location Permission ලබා දෙන්න.
+            IDL ඇතුළේ සිටින බව තහවුරු කිරීමට Location Permission ලබා දෙන්න.
           </p>
         </div>
       </main>
     );
   }
 
-  if (coords.lat === null || coords.lng === null || !geoCheck.inside) {
+  // Strictly block the entire QR link UI when outside IDL or GPS is unavailable/inaccurate
+  if (coords.lat === null || coords.lng === null || !geoCheck.inside || isAccuracyPoor) {
     return (
       <main className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center p-4">
         <div className="w-full max-w-md rounded-2xl bg-slate-900 border border-rose-800/70 p-6 space-y-4 shadow-xl">
@@ -266,12 +269,17 @@ export default function CheckInPage() {
             <h1 className="text-lg font-bold text-rose-300">
               {coords.lat === null || coords.lng === null
                 ? "Location Permission Required"
-                : "Out (Outside IDL)"}
+                : isAccuracyPoor
+                ? "Weak GPS Signal"
+                : "Access Blocked (Outside IDL)"}
             </h1>
             <p className="text-xs text-rose-200">
               {coords.lat === null || coords.lng === null
-                ? "මෙම QR link එක වැඩ කරන්න Location Allow කරන්න. Browser එකේ Block වී ඇත්නම් Site Settings -> Location -> Allow කරන්න."
-                : geoCheck.reason || "මෙම QR link එක වැඩ කරන්නේ IDL ඇතුළේ ඉද්දී පමණයි."}
+                ? "මෙම QR link එක පිටතදී mark කරන්න බැහැ. Location Allow කර IDL ඇතුළට පැමිණ නැවත උත්සාහ කරන්න."
+                : isAccuracyPoor
+                ? `GPS accuracy (±${coords.accuracy}m) ප්‍රමාණවත් නැත. IDL ඇතුළේ එළිමහන් ස්ථානයක සිට Retry GPS ඔබන්න.`
+                : geoCheck.reason ||
+                  "ඔබ IDL එකෙන් පිටත සිටින නිසා මෙම QR link එකෙන් attendance mark කළ නොහැක."}
             </p>
             <p className="text-[11px] font-mono text-slate-400 pt-1">
               GPS: {gpsStatus} ({permissionState})

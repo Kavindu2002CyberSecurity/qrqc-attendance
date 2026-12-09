@@ -54,17 +54,28 @@ export async function POST(request: NextRequest) {
       typeof body.longitude === "number" && Number.isFinite(body.longitude)
         ? body.longitude
         : null;
+    const accuracy =
+      typeof body.accuracy === "number" && Number.isFinite(body.accuracy)
+        ? body.accuracy
+        : null;
 
     if (!regNo) {
       return NextResponse.json(
-        { error: "Registration number is required" },
+        { error: "Employee number is required" },
         { status: 400 }
       );
     }
 
     if (latitude === null || longitude === null) {
       return NextResponse.json(
-        { error: "GPS location permission is required to mark attendance." },
+        { error: "GPS location permission is required. Outside access is blocked." },
+        { status: 403 }
+      );
+    }
+
+    if (accuracy !== null && accuracy > 150) {
+      return NextResponse.json(
+        { error: `GPS signal too weak (±${Math.round(accuracy)}m). Move to an open area inside IDL.` },
         { status: 403 }
       );
     }
@@ -72,7 +83,7 @@ export async function POST(request: NextRequest) {
     const geoCheck = checkInsideIdl(latitude, longitude);
     if (!geoCheck.inside) {
       return NextResponse.json(
-        { error: geoCheck.reason || "Attendance is allowed only inside IDL." },
+        { error: geoCheck.reason || "Blocked: Attendance can only be marked inside IDL." },
         { status: 403 }
       );
     }
@@ -168,8 +179,8 @@ export async function PATCH(request: NextRequest) {
 
     if (latitude === null || longitude === null) {
       return NextResponse.json(
-        { error: "GPS coordinates are required for live location" },
-        { status: 400 }
+        { error: "GPS coordinates are required inside IDL" },
+        { status: 403 }
       );
     }
 
@@ -184,11 +195,33 @@ export async function PATCH(request: NextRequest) {
     }
 
     const geoCheck = checkInsideIdl(latitude, longitude);
-    const nextLabel = geoCheck.inside
-      ? `Inside IDL (${geoCheck.distanceMeters}m)`
-      : `Outside IDL (${geoCheck.distanceMeters}m away)`;
 
-    const updated = await prisma.attendance.update({
+    // Block outside updates and mark record as Out (Outside IDL)
+    if (!geoCheck.inside) {
+      await prisma.attendance.update({
+        where: { id: active.id },
+        data: {
+          lastSeenAt: new Date(),
+          locationLabel: `Outside IDL (${geoCheck.distanceMeters ?? "?"}m away)`,
+        },
+      });
+
+      return NextResponse.json(
+        {
+          ok: false,
+          insideIdl: false,
+          error: geoCheck.reason || "Blocked: Outside IDL boundary.",
+        },
+        { status: 403 }
+      );
+    }
+
+    const nextLabel =
+      geoCheck.distanceMeters !== null
+        ? `Inside IDL (${geoCheck.distanceMeters}m)`
+        : "Inside IDL";
+
+    const updatedInside = await prisma.attendance.update({
       where: { id: active.id },
       data: {
         lastSeenAt: new Date(),
@@ -200,9 +233,9 @@ export async function PATCH(request: NextRequest) {
 
     return NextResponse.json({
       ok: true,
-      insideIdl: geoCheck.inside,
+      insideIdl: true,
       distanceMeters: geoCheck.distanceMeters,
-      record: updated,
+      record: updatedInside,
     });
   } catch (error) {
     console.error("PATCH /api/attendance error:", error);
