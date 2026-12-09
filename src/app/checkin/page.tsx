@@ -11,6 +11,7 @@ export default function CheckInPage() {
   const [action, setAction] = useState<"in" | "out">("in");
   const [loading, setLoading] = useState(false);
   const [nowText, setNowText] = useState<string>("");
+  const [isOnline, setIsOnline] = useState<boolean>(true);
   const [coords, setCoords] = useState<{
     lat: number | null;
     lng: number | null;
@@ -36,6 +37,19 @@ export default function CheckInPage() {
     updateClock();
     const timer = setInterval(updateClock, 1000);
     return () => clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    setIsOnline(navigator.onLine);
+    const handleOnline = () => setIsOnline(true);
+    const handleOffline = () => setIsOnline(false);
+    window.addEventListener("online", handleOnline);
+    window.addEventListener("offline", handleOffline);
+    return () => {
+      window.removeEventListener("online", handleOnline);
+      window.removeEventListener("offline", handleOffline);
+    };
   }, []);
 
   const startLocationTracking = useCallback(() => {
@@ -119,7 +133,7 @@ export default function CheckInPage() {
 
   const pushLiveLocation = useCallback(
     async (targetReg: string, lat: number | null, lng: number | null) => {
-      if (!targetReg || lat === null || lng === null) return;
+      if (!targetReg || lat === null || lng === null || !navigator.onLine) return;
       try {
         await fetch("/api/attendance", {
           method: "PATCH",
@@ -143,13 +157,13 @@ export default function CheckInPage() {
     pushLiveLocation(activeRegNo, coords.lat, coords.lng);
 
     const beat = setInterval(() => {
-      if (document.visibilityState === "visible") {
+      if (document.visibilityState === "visible" && navigator.onLine) {
         pushLiveLocation(activeRegNo, coords.lat, coords.lng);
       }
     }, 5000);
 
     const handleActivePhone = () => {
-      if (document.visibilityState === "visible") {
+      if (document.visibilityState === "visible" && navigator.onLine) {
         startLocationTracking();
         pushLiveLocation(activeRegNo, coords.lat, coords.lng);
       }
@@ -167,6 +181,14 @@ export default function CheckInPage() {
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (!isOnline) {
+      setMessage({
+        type: "err",
+        text: "Mobile Data / Internet ON කර සිටින්න.",
+      });
+      return;
+    }
+
     if (coords.lat === null || coords.lng === null || !geoCheck.inside) {
       setMessage({
         type: "err",
@@ -202,7 +224,7 @@ export default function CheckInPage() {
           setActiveRegNo(normalizedReg);
           setMessage({
             type: "ok",
-            text: `Checked IN: ${data.record.regNo} - ${data.record.name}`,
+            text: `Active (${normalizedReg}) - ${data.record.name}`,
           });
         } else {
           if (activeRegNo === normalizedReg) {
@@ -210,7 +232,7 @@ export default function CheckInPage() {
           }
           setMessage({
             type: "ok",
-            text: `Checked OUT: ${data.record.regNo} - ${data.record.name}`,
+            text: `Out (${normalizedReg}) - ${data.record.name}`,
           });
         }
         setRegNo("");
@@ -244,7 +266,7 @@ export default function CheckInPage() {
             <h1 className="text-lg font-bold text-rose-300">
               {coords.lat === null || coords.lng === null
                 ? "Location Permission Required"
-                : "Access Blocked (Outside IDL)"}
+                : "Out (Outside IDL)"}
             </h1>
             <p className="text-xs text-rose-200">
               {coords.lat === null || coords.lng === null
@@ -282,7 +304,7 @@ export default function CheckInPage() {
           <div>
             <h1 className="text-xl font-bold text-white">IDL Attendance</h1>
             <p className="text-xs text-emerald-400">
-              Inside IDL ({geoCheck.distanceMeters}m) • Location Allowed
+              Active • Inside IDL ({geoCheck.distanceMeters}m)
             </p>
           </div>
           <Link
@@ -301,12 +323,22 @@ export default function CheckInPage() {
             </span>
           </div>
           <div className="flex items-center justify-between">
+            <span className="text-slate-400">Mobile Data:</span>
+            <span
+              className={`font-semibold ${
+                isOnline ? "text-emerald-400" : "text-rose-400"
+              }`}
+            >
+              {isOnline ? "Data ON (Live)" : "Data OFF"}
+            </span>
+          </div>
+          <div className="flex items-center justify-between">
             <span className="text-slate-400">Live GPS:</span>
             <span className="font-mono text-sky-300">{gpsStatus}</span>
           </div>
           {activeRegNo && action === "in" && (
             <div className="text-[11px] text-emerald-300 border-t border-slate-700/70 pt-1.5">
-              Active phone live location streaming for <strong>{activeRegNo}</strong>
+              Live location streaming for Employee No: <strong>{activeRegNo}</strong>
             </div>
           )}
         </div>
@@ -321,32 +353,32 @@ export default function CheckInPage() {
                 : "bg-slate-800 text-slate-300 hover:bg-slate-700"
             }`}
           >
-            Check In
+            Check In (Active)
           </button>
           <button
             type="button"
             onClick={() => setAction("out")}
             className={`py-2.5 rounded-xl text-sm font-semibold transition ${
               action === "out"
-                ? "bg-amber-600 text-white"
+                ? "bg-rose-600 text-white"
                 : "bg-slate-800 text-slate-300 hover:bg-slate-700"
             }`}
           >
-            Check Out
+            Check Out (Out)
           </button>
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
             <label className="block text-xs font-medium text-slate-300 mb-1">
-              Registration Number (Reg No)
+              Employee Number
             </label>
             <input
               type="text"
               required
               value={regNo}
               onChange={(e) => setRegNo(e.target.value)}
-              placeholder="e.g. QC-014"
+              placeholder="e.g. EMP-014 or QC-014"
               className="w-full rounded-xl bg-slate-800 border border-slate-700 px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-emerald-500"
             />
           </div>

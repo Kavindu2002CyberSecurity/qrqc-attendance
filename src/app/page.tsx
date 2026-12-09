@@ -108,7 +108,7 @@ export default function HomePage() {
     loadRecords(date, false);
     const poll = setInterval(() => {
       loadRecords(date, true);
-    }, 10000);
+    }, 5000);
     return () => clearInterval(poll);
   }, [date, loadRecords]);
 
@@ -154,7 +154,7 @@ export default function HomePage() {
   }, [monthRecords, workingDays]);
 
   async function handleDelete(record: AttendanceRecord) {
-    const ok = window.confirm(`Delete record for ${record.regNo} (${record.name})?`);
+    const ok = window.confirm(`Delete record for Employee No ${record.regNo} (${record.name})?`);
     if (!ok) return;
 
     setDeletingId(record.id);
@@ -174,27 +174,34 @@ export default function HomePage() {
   function exportCsv() {
     const targetDate = date || getLocalToday();
     const headers = [
-      "Reg No",
+      "Employee No",
       "Name",
       "Date",
+      "Status",
       "In Time",
       "Out Time",
       "Last Seen",
-      "Live Location Status",
+      "Location Detail",
       "Latitude",
       "Longitude",
     ];
-    const rows = records.map((r) => [
-      r.regNo,
-      r.name,
-      r.date,
-      new Date(r.inTime).toLocaleTimeString(),
-      r.outTime ? new Date(r.outTime).toLocaleTimeString() : "",
-      new Date(r.lastSeenAt).toLocaleTimeString(),
-      r.locationLabel || "",
-      r.latitude !== null ? r.latitude.toFixed(6) : "",
-      r.longitude !== null ? r.longitude.toFixed(6) : "",
-    ]);
+    const rows = records.map((r) => {
+      const isOut =
+        Boolean(r.outTime) ||
+        Boolean(r.locationLabel && r.locationLabel.includes("Outside IDL"));
+      return [
+        r.regNo,
+        r.name,
+        r.date,
+        isOut ? "Out" : "Active",
+        new Date(r.inTime).toLocaleTimeString(),
+        r.outTime ? new Date(r.outTime).toLocaleTimeString() : "",
+        new Date(r.lastSeenAt).toLocaleTimeString(),
+        r.locationLabel || "",
+        r.latitude !== null ? r.latitude.toFixed(6) : "",
+        r.longitude !== null ? r.longitude.toFixed(6) : "",
+      ];
+    });
     const csv = [headers, ...rows]
       .map((row) => row.map((cell) => `"${String(cell).replaceAll('"', '""')}"`).join(","))
       .join("\n");
@@ -209,7 +216,7 @@ export default function HomePage() {
   function exportMonthlyCsv() {
     const targetMonth = month || getLocalMonth();
     const headers = [
-      "Reg No",
+      "Employee No",
       "Name",
       "Month",
       "Working Days",
@@ -244,7 +251,7 @@ export default function HomePage() {
           <div>
             <h1 className="text-2xl font-bold text-white">IDL Live Attendance</h1>
             <p className="text-xs font-mono text-emerald-400 mt-1">
-              {liveTime || "Loading live clock..."} • Auto-refreshing every 10s
+              {liveTime || "Loading live clock..."} • Auto-refreshing every 5s
             </p>
           </div>
           <div className="flex items-center gap-3">
@@ -291,7 +298,7 @@ export default function HomePage() {
           <div className="md:col-span-2 rounded-2xl bg-slate-900 border border-slate-800 p-5">
             <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
               <h2 className="text-base font-semibold text-white">
-                Daily Live Attendance ({records.length})
+                Live Status & Employee Locations ({records.length})
               </h2>
               <div className="flex items-center gap-2">
                 <input
@@ -314,9 +321,9 @@ export default function HomePage() {
               <table className="w-full text-left text-sm">
                 <thead className="border-b border-slate-800 text-xs uppercase text-slate-400">
                   <tr>
-                    <th className="py-2.5 px-3">Reg No</th>
+                    <th className="py-2.5 px-3">Employee No</th>
                     <th className="py-2.5 px-3">Name</th>
-                    <th className="py-2.5 px-3">Live Status & Location</th>
+                    <th className="py-2.5 px-3">Status & Location</th>
                     <th className="py-2.5 px-3">In / Out</th>
                     <th className="py-2.5 px-3">Last Seen</th>
                     <th className="py-2.5 px-3 text-right">Action</th>
@@ -341,35 +348,38 @@ export default function HomePage() {
                       const isOutside = Boolean(
                         r.locationLabel && r.locationLabel.includes("Outside IDL")
                       );
+                      const isOutStatus = isCheckedOut || isOutside;
                       const secondsSinceSeen = Math.floor(
                         (Date.now() - new Date(r.lastSeenAt).getTime()) / 1000
                       );
-                      const isOffline = !isCheckedOut && !isOutside && secondsSinceSeen > 25;
+                      const isDataOff = !isOutStatus && secondsSinceSeen > 20;
 
                       return (
                         <tr key={r.id} className="hover:bg-slate-800/40">
-                          <td className="py-2.5 px-3 font-medium text-emerald-400">{r.regNo}</td>
+                          <td className="py-2.5 px-3 font-mono font-bold text-emerald-400">
+                            {r.regNo}
+                          </td>
                           <td className="py-2.5 px-3 text-white">{r.name}</td>
                           <td className="py-2.5 px-3">
-                            {isCheckedOut ? (
-                              <span className="inline-block px-2.5 py-0.5 rounded-full text-xs bg-slate-800 text-slate-400">
-                                Checked Out
+                            {isOutStatus ? (
+                              <span className="inline-block px-3 py-0.5 rounded-full text-xs font-bold bg-rose-600 text-white shadow-sm">
+                                Out
                               </span>
-                            ) : isOutside ? (
-                              <span className="inline-block px-2.5 py-0.5 rounded-full text-xs font-semibold bg-rose-600/25 text-rose-300 border border-rose-500/40">
-                                Outside IDL (Left)
-                              </span>
-                            ) : isOffline ? (
-                              <span className="inline-block px-2.5 py-0.5 rounded-full text-xs font-medium bg-amber-500/20 text-amber-300 border border-amber-500/40">
-                                Offline ({secondsSinceSeen}s)
+                            ) : isDataOff ? (
+                              <span className="inline-block px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-500/20 text-amber-300 border border-amber-500/40">
+                                Data Off ({secondsSinceSeen}s)
                               </span>
                             ) : (
-                              <span className="inline-block px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-600/25 text-emerald-300 border border-emerald-500/40">
-                                {r.locationLabel || "Inside IDL"}
+                              <span className="inline-block px-3 py-0.5 rounded-full text-xs font-bold bg-emerald-600 text-white shadow-sm">
+                                Active
                               </span>
                             )}
+
                             {r.latitude !== null && r.longitude !== null && (
-                              <div className="mt-1 flex items-center gap-2 text-[11px] font-mono text-slate-400">
+                              <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] font-mono text-slate-300">
+                                <span className="text-emerald-300 font-semibold">
+                                  [{r.regNo}]
+                                </span>
                                 <span>
                                   {r.latitude.toFixed(5)}, {r.longitude.toFixed(5)}
                                 </span>
@@ -387,7 +397,12 @@ export default function HomePage() {
                           <td className="py-2.5 px-3 text-xs text-slate-300">
                             <div>In: {new Date(r.inTime).toLocaleTimeString()}</div>
                             <div>
-                              Out: {r.outTime ? new Date(r.outTime).toLocaleTimeString() : "Active"}
+                              Out:{" "}
+                              {r.outTime
+                                ? new Date(r.outTime).toLocaleTimeString()
+                                : isOutside
+                                ? "Left IDL"
+                                : "Active"}
                             </div>
                           </td>
                           <td className="py-2.5 px-3 text-xs font-mono text-slate-400">
@@ -466,7 +481,7 @@ export default function HomePage() {
             <table className="w-full text-left text-sm">
               <thead className="border-b border-slate-800 text-xs uppercase text-slate-400">
                 <tr>
-                  <th className="py-2.5 px-3">Reg No</th>
+                  <th className="py-2.5 px-3">Employee No</th>
                   <th className="py-2.5 px-3">Name</th>
                   <th className="py-2.5 px-3 text-center">Present Days</th>
                   <th className="py-2.5 px-3 text-center">Absent Days</th>
@@ -489,7 +504,9 @@ export default function HomePage() {
                 ) : (
                   monthlySummary.map((emp) => (
                     <tr key={emp.regNo} className="hover:bg-slate-800/40">
-                      <td className="py-2.5 px-3 font-medium text-emerald-400">{emp.regNo}</td>
+                      <td className="py-2.5 px-3 font-mono font-bold text-emerald-400">
+                        {emp.regNo}
+                      </td>
                       <td className="py-2.5 px-3 text-white">{emp.name}</td>
                       <td className="py-2.5 px-3 text-center">
                         <span className="inline-block px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-600/20 text-emerald-300 border border-emerald-500/40">
